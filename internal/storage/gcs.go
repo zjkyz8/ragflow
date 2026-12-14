@@ -67,6 +67,26 @@ func (m *GCSStorage) reconnect(ctx context.Context) {
 	}
 }
 
+func (m *GCSStorage) resolveBucketAndPath(bucket, fnm string) (string, string) {
+	actualBucket := bucket
+	if m.config.Bucket != "" {
+		actualBucket = m.config.Bucket
+	}
+
+	actualPath := fnm
+	if m.config.Bucket != "" {
+		prefix := m.config.PrefixPath
+		if prefix != "" {
+			prefix += "/"
+		}
+		actualPath = fmt.Sprintf("%s%s/%s", prefix, bucket, fnm)
+	} else if m.config.PrefixPath != "" {
+		actualPath = fmt.Sprintf("%s/%s/%s", m.config.PrefixPath, bucket, fnm)
+	}
+
+	return actualBucket, actualPath
+}
+
 func (m *GCSStorage) Type() string { return "gcs" }
 
 // Health checks GCS service availability
@@ -86,7 +106,8 @@ func (m *GCSStorage) Put(ctx context.Context, bucket, fnm string, binary []byte,
 	}()
 	uploadCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
+	
+	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
 	obj := m.client.Bucket(bucket).Object(fnm)
 	w := obj.NewWriter(uploadCtx)
 
@@ -98,7 +119,7 @@ func (m *GCSStorage) Put(ctx context.Context, bucket, fnm string, binary []byte,
 
 // Get retrieves an object from GCS
 func (m *GCSStorage) Get(ctx context.Context, bucket, fnm string, tenantID ...string) ([]byte, error) {
-
+	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
 	r, err := m.client.Bucket(bucket).Object(fnm).NewReader(ctx)
 	if err != nil {
 		return nil, err
@@ -115,7 +136,7 @@ func (m *GCSStorage) Get(ctx context.Context, bucket, fnm string, tenantID ...st
 
 // Remove removes an object from GCS
 func (m *GCSStorage) Remove(ctx context.Context, bucketName, objectName string, tenantID ...string) error {
-
+	bucketName, objectName = m.resolveBucketAndPath(bucket, objectName)
 	obj := m.client.Bucket(bucketName).Object(objectName)
 	if err := obj.Delete(ctx); err != nil {
 		if errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, storage.ErrBucketNotExist) {
@@ -129,7 +150,7 @@ func (m *GCSStorage) Remove(ctx context.Context, bucketName, objectName string, 
 
 // ObjExist checks if an object exists in GCS
 func (m *GCSStorage) ObjExist(ctx context.Context, bucketName, objectName string, tenantID ...string) bool {
-
+	bucketName, objectName = m.resolveBucketAndPath(bucket, objectName)
 	obj := m.client.Bucket(bucketName).Object(objectName)
 
 	_, err := obj.Attrs(ctx)
@@ -141,6 +162,7 @@ func (m *GCSStorage) ObjExist(ctx context.Context, bucketName, objectName string
 }
 
 func (m *GCSStorage) ObjectExists(ctx context.Context, bucketName, objectName string) (bool, error) {
+	bucketName, objectName = m.resolveBucketAndPath(bucket, objectName)
 	_, err := m.client.Bucket(bucketName).Object(objectName).Attrs(ctx)
 	if err == nil {
 		return true, nil
@@ -151,9 +173,8 @@ func (m *GCSStorage) ObjectExists(ctx context.Context, bucketName, objectName st
 	return false, err
 }
 
-func (m *GCSStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
-
-	bucketObject := m.client.Bucket(bucket)
+func (m *GCSStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {	
+	bucket, _ = m.resolveBucketAndPath(bucket, "")
 	it := bucketObject.Objects(ctx, nil)
 
 	var objects []string
@@ -174,7 +195,7 @@ func (m *GCSStorage) ListObjects(ctx context.Context, bucket string, tenantID ..
 
 // GetPresignedURL generates a presigned URL for accessing an object
 func (m *GCSStorage) GetPresignedURL(ctx context.Context, bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
-
+	bucket, fnm = m.resolveBucketAndPath(bucket, fnm)
 	bucketObject := m.client.Bucket(bucket)
 	objectPath := fmt.Sprintf("%s/%s", bucket, fnm)
 	opts := &storage.SignedURLOptions{
@@ -204,6 +225,7 @@ func (m *GCSStorage) BucketExists(ctx context.Context, bucket string) bool {
 }
 
 func (m *GCSStorage) BucketExistsWithError(ctx context.Context, bucket string) (bool, error) {
+	bucket, _ = m.resolveBucketAndPath(bucket, "")
 	_, err := m.client.Bucket(bucket).Attrs(ctx)
 	if err == nil {
 		return true, nil
@@ -216,11 +238,12 @@ func (m *GCSStorage) BucketExistsWithError(ctx context.Context, bucket string) (
 
 // RemoveBucket removes a bucket and all its objects
 func (m *GCSStorage) RemoveBucket(ctx context.Context, bucketName string) error {
-	if bucketName == "" {
-		return fmt.Errorf("attempt to delete bucket without name")
+	actualBucket := bucket
+	if m.config.Bucket != "" {
+		actualBucket = m.config.Bucket
 	}
-
-	bucket := m.client.Bucket(bucketName)
+	
+	bucket := m.client.Bucket(actualBucket)
 
 	it := bucket.Objects(ctx, nil)
 	for {
@@ -246,10 +269,11 @@ func (m *GCSStorage) RemoveBucket(ctx context.Context, bucketName string) error 
 
 // RemoveEmptyBucket removes a bucket only if GCS finds it empty.
 func (m *GCSStorage) RemoveEmptyBucket(ctx context.Context, bucketName string) error {
-	if bucketName == "" {
-		return fmt.Errorf("attempt to delete bucket without name")
+	actualBucket := bucket
+	if m.config.Bucket != "" {
+		actualBucket = m.config.Bucket
 	}
-	err := m.client.Bucket(bucketName).Delete(ctx)
+	err := m.client.Bucket(actualBucket).Delete(ctx)
 	if errors.Is(err, storage.ErrBucketNotExist) {
 		return nil
 	}
@@ -258,6 +282,8 @@ func (m *GCSStorage) RemoveEmptyBucket(ctx context.Context, bucketName string) e
 
 // Copy copies an object from source to destination
 func (m *GCSStorage) Copy(ctx context.Context, srcBucket, srcObject, destBucket, destObject string) bool {
+	srcBucket, srcObject = m.resolveBucketAndPath(srcBucket, srcObject)
+	destBucket, destObject = m.resolveBucketAndPath(destBucket, destObject)
 
 	src := m.client.Bucket(srcBucket).Object(srcObject)
 	dst := m.client.Bucket(destBucket).Object(destObject)
@@ -272,6 +298,8 @@ func (m *GCSStorage) Copy(ctx context.Context, srcBucket, srcObject, destBucket,
 
 // Move moves an object from source to destination
 func (m *GCSStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	srcBucket, srcPath = m.resolveBucketAndPath(srcBucket, srcPath)
+	destBucket, destPath = m.resolveBucketAndPath(destBucket, destPath)
 	if m.Copy(ctx, srcBucket, srcPath, destBucket, destPath) {
 		if err := m.Remove(ctx, srcBucket, srcPath); err != nil {
 			common.Warn("Failed to remove source object after copy", zap.String("bucket", srcBucket), zap.String("key", srcPath), zap.Error(err))
